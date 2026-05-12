@@ -517,23 +517,59 @@ class Hausdorff(Benchmark):
         # time directed_hausdorff code in 3 D
         distance.directed_hausdorff(self.points1, self.points2)
 
-class GeometricSlerpBench(Benchmark):
-    params = [10, 1000, 10000]
-    param_names = ['num_points']
+class GeometricSlerpBatch(Benchmark):
+    """Batch interpolation: the main use case — dense t arrays, varying ndim."""
+    params = [
+        [1, 10, 100, 1000, 10000],
+        [2, 3, 5, 10],
+    ]
+    param_names = ['n_pts', 'ndim']
 
-    def setup(self, num_points):
-        points = generate_spherical_points(50)
-        # any two points from the random spherical points
-        # will suffice for the interpolation bounds:
-        self.start = points[0]
-        self.end = points[-1]
-        self.t = np.linspace(0, 1, num_points)
+    def setup(self, n_pts, ndim):
+        rng = np.random.default_rng(1234)
+        pts = rng.standard_normal((2, ndim))
+        pts /= np.linalg.norm(pts, axis=1, keepdims=True)
+        self.start = pts[0]
+        self.end = pts[1]
+        self.t = np.linspace(0, 1, n_pts)
 
-    def time_geometric_slerp_3d(self, num_points):
-        # time geometric_slerp() for 3D interpolation
-        geometric_slerp(start=self.start,
-                        end=self.end,
-                        t=self.t)
+    def time_slerp(self, n_pts, ndim):
+        geometric_slerp(self.start, self.end, self.t)
+
+
+class GeometricSlerpScalar(Benchmark):
+    """Single-point interpolation (scalar t) — minimal overhead baseline."""
+    params = [2, 3, 5, 10]
+    param_names = ['ndim']
+
+    def setup(self, ndim):
+        rng = np.random.default_rng(1234)
+        pts = rng.standard_normal((2, ndim))
+        pts /= np.linalg.norm(pts, axis=1, keepdims=True)
+        self.start = pts[0]
+        self.end = pts[1]
+
+    def time_slerp_scalar_t(self, ndim):
+        geometric_slerp(self.start, self.end, 0.5)
+
+
+class GeometricSlerpDegenerate(Benchmark):
+    """Degenerate case (start == end): exercises the early-exit code path."""
+    params = [
+        [1, 100, 10000],
+        [2, 3, 5, 10],
+    ]
+    param_names = ['n_pts', 'ndim']
+
+    def setup(self, n_pts, ndim):
+        rng = np.random.default_rng(1234)
+        pt = rng.standard_normal(ndim)
+        pt /= np.linalg.norm(pt)
+        self.start = pt
+        self.t = np.linspace(0, 1, n_pts)
+
+    def time_slerp_degenerate(self, n_pts, ndim):
+        geometric_slerp(self.start, self.start, self.t)
 
 class RotationBench(Benchmark):
     params = [1, 10, 1000, 10000]
