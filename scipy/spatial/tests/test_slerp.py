@@ -9,14 +9,13 @@ from scipy.spatial import geometric_slerp
 from scipy._lib._array_api import (
     xp_assert_close,
     xp_default_dtype,
+    make_xp_test_case,
+    make_xp_pytest_marks,
 )
 import scipy._external.array_api_extra as xpx
 
 
-pytestmark = [
-    pytest.mark.skip_xp_backends(np_only=True),
-    pytest.mark.uses_xp_capabilities(False, reason="TODO: add xp backend"),
-]
+pytestmark = make_xp_pytest_marks(geometric_slerp)
 
 
 def _generate_spherical_points(ndim=3, n_pts=2):

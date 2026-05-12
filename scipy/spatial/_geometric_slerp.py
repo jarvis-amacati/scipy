@@ -4,38 +4,59 @@ import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.spatial.distance import euclidean
+from scipy._lib._array_api import (
+    array_namespace,
+    xp_capabilities,
+    xp_result_type,
+)
 
 if TYPE_CHECKING:
     import numpy.typing as npt
 
 
-def _geometric_slerp(start, end, t):
+def _geometric_slerp(start, end, t, xp):
     # create an orthogonal basis using QR decomposition
-    basis = np.vstack([start, end])
-    Q, R = np.linalg.qr(basis.T)
-    signs = 2 * (np.diag(R) >= 0) - 1
-    Q = Q.T * signs.T[:, np.newaxis]
-    R = R.T * signs.T[:, np.newaxis]
+    # basis is (2, ndim), basis.T (transposed) is (ndim, 2)
+    basis = xp.stack([start, end])
+    Q, R = xp.linalg.qr(xp.matrix_transpose(basis))
+
+    # fix signs so that diag(R) >= 0 (consistent orientation)
+    # R is (2, 2); extract diagonal entries as Python floats (jax_jit=False)
+    s0 = 1.0 if float(R[0, 0]) >= 0.0 else -1.0
+    s1 = 1.0 if float(R[1, 1]) >= 0.0 else -1.0
+    signs = xp.asarray([s0, s1], dtype=start.dtype)  # (2,)
+
+    Q = xp.matrix_transpose(Q) * signs[:, None]  # (2, ndim)
+    R = xp.matrix_transpose(R) * signs[:, None]  # (2, 2)
 
     # calculate the angle between `start` and `end`
-    c = np.dot(start, end)
-    s = np.linalg.det(R)
+    c = float(xp.vecdot(start, end))
+    s = float(xp.linalg.det(R))
     omega = np.arctan2(s, c)
 
-    # interpolate
-    start, end = Q
-    s = np.sin(t * omega)
-    c = np.cos(t * omega)
-    return start * c[:, np.newaxis] + end * s[:, np.newaxis]
+    # interpolate: convert t*omega to xp so sin/cos stay in the right namespace
+    t_scaled = xp.asarray(t * omega, dtype=start.dtype)  # (n_pts,)
+    s_vals = xp.sin(t_scaled)
+    c_vals = xp.cos(t_scaled)
+
+    start_q, end_q = Q[0, :], Q[1, :]
+    return start_q * c_vals[:, None] + end_q * s_vals[:, None]
 
 
+# TODO: remove skip_backends for dask.array once scipy.spatial.distance
+# (cdist/pdist and individual metrics) has xp support, and the validation
+# in this function can be made lazy-compatible.
+@xp_capabilities(
+    jax_jit=False,
+    skip_backends=[("dask.array",
+                    "value-dependent validation incompatible with lazy evaluation")],
+)
 def geometric_slerp(
     start: "npt.ArrayLike",
     end: "npt.ArrayLike",
     t: "npt.ArrayLike",
     tol: float = 1e-7,
-) -> np.ndarray:
+):
     """
     Geometric spherical linear interpolation.
 
@@ -193,9 +214,10 @@ def geometric_slerp(
     >>> ax.plot(result[...,0], result[...,1], result[...,2], c='k')
     >>> plt.show()
     """
-
-    start = np.asarray(start, dtype=np.float64)
-    end = np.asarray(end, dtype=np.float64)
+    xp = array_namespace(start, end)
+    dtype = xp_result_type(start, end, force_floating=True, xp=xp)
+    start = xp.asarray(start, dtype=dtype)
+    end = xp.asarray(end, dtype=dtype)
     t = np.asarray(t)
 
     if t.ndim > 1:
@@ -215,14 +237,13 @@ def geometric_slerp(
                          "both be in at least two-dimensional "
                          "space")
 
-    if np.array_equal(start, end):
-        return np.linspace(start, start, t.size)
+    if bool(xp.all(start == end)):
+        return xp.broadcast_to(start[None, :], (t.size, int(start.size)))
 
     # for points that violate equation for n-sphere
     for coord in [start, end]:
-        if not np.allclose(np.linalg.norm(coord), 1.0,
-                           rtol=1e-9,
-                           atol=0):
+        if not np.isclose(float(xp.linalg.vector_norm(coord)), 1.0,
+                          rtol=1e-9, atol=0):
             raise ValueError("start and end are not"
                              " on a unit n-sphere")
 
@@ -231,11 +252,10 @@ def geometric_slerp(
     else:
         tol = np.fabs(tol)
 
-    coord_dist = euclidean(start, end)
+    # inlined euclidean(start, end) — not yet xp-compatible in distance module
+    coord_dist = float(xp.linalg.vector_norm(end - start))
 
-    # diameter of 2 within tolerance means antipodes, which is a problem
-    # for all unit n-spheres (even the 0-sphere would have an ambiguous path)
-    if np.allclose(coord_dist, 2.0, rtol=0, atol=tol):
+    if np.isclose(coord_dist, 2.0, rtol=0, atol=tol):
         warnings.warn("start and end are antipodes "
                       "using the specified tolerance; "
                       "this may cause ambiguous slerp paths",
@@ -244,13 +264,11 @@ def geometric_slerp(
     t = np.asarray(t, dtype=np.float64)
 
     if t.size == 0:
-        return np.empty((0, start.size))
+        return xp.empty((0, int(start.size)), dtype=dtype)
 
     if t.ndim == 0:
-        return _geometric_slerp(start,
-                                end,
-                                np.atleast_1d(t)).ravel()
+        return xp.reshape(
+            _geometric_slerp(start, end, np.atleast_1d(t), xp), (-1,)
+        )
     else:
-        return _geometric_slerp(start,
-                                end,
-                                t)
+        return _geometric_slerp(start, end, t, xp)
