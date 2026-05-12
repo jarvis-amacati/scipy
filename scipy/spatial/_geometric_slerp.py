@@ -238,7 +238,9 @@ def geometric_slerp(
                          "space")
 
     if bool(xp.all(start == end)):
-        return xp.broadcast_to(start[None, :], (t.size, int(start.size)))
+        # Return an independent copy — broadcast_to() would give a read-only
+        # view sharing memory with start, breaking the mutable-output contract.
+        return xp.zeros((t.size, int(start.size)), dtype=dtype) + start
 
     # for points that violate equation for n-sphere
     for coord in [start, end]:

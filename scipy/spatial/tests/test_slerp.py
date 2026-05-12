@@ -61,6 +61,21 @@ class TestGeometricSlerp:
         xp_assert_close(actual[0], start)
         xp_assert_close(actual[-1], end)
 
+    @pytest.mark.parametrize('n_pts', [1, 5])
+    def test_degenerate_result_is_independent_copy(self, n_pts, xp):
+        # The degenerate path (start == end) must return a writeable array
+        # that does not share memory with the input. np.broadcast_to() would
+        # return a read-only view; we must return an independent copy instead.
+        dtype = xp_default_dtype(xp)
+        start = xp.asarray([1.0, 0.0, 0.0], dtype=dtype)
+        result = geometric_slerp(start=start, end=start,
+                                 t=np.linspace(0, 1, n_pts))
+        assert not xp.any(xp.asarray(result) is xp.asarray(start))
+        # result must not share memory with start (numpy-specific check)
+        if hasattr(result, 'flags'):
+            assert not np.shares_memory(np.asarray(result), np.asarray(start))
+            assert result.flags.writeable
+
     @pytest.mark.parametrize("start, end", [
         # both arrays are not flat
         (np.zeros((1, 3)), np.ones((1, 3))),
